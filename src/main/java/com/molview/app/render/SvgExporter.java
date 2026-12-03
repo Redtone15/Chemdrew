@@ -7,7 +7,6 @@ import com.molview.app.model.Bracket;
 import com.molview.app.model.Bounds;
 import com.molview.app.model.ChargeMark;
 import com.molview.app.model.ChemDocument;
-import com.molview.app.model.ChemObject;
 import com.molview.app.model.ElectronKind;
 import com.molview.app.model.ElectronMark;
 import com.molview.app.model.ImplicitHydrogens;
@@ -19,6 +18,9 @@ import java.util.Locale;
 /** Dependency-free scalable vector graphics exporter. */
 public final class SvgExporter {
     private static final String SANS = "Segoe UI, Arial, Helvetica, sans-serif";
+    private static final long[] POW10 = {1L, 10L, 100L, 1000L, 10_000L, 100_000L};
+    private static final String[] FIXED_FORMATS =
+            {"%.0f", "%.1f", "%.2f", "%.3f", "%.4f", "%.5f"};
 
     private SvgExporter() {
     }
@@ -52,9 +54,13 @@ public final class SvgExporter {
             svg.append("  <rect width=\"100%\" height=\"100%\" fill=\"")
                     .append(backgroundColor).append("\"/>\n");
         }
-        svg.append(String.format(Locale.ROOT,
-                "  <g transform=\"translate(%.3f,%.3f) scale(%.5f)\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n",
-                offsetX, offsetY, scale));
+        svg.append("  <g transform=\"translate(");
+        appendNum3(svg, offsetX);
+        svg.append(',');
+        appendNum3(svg, offsetY);
+        svg.append(") scale(");
+        appendNum5(svg, scale);
+        svg.append(")\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n");
 
         for (Bond bond : document.bonds()) {
             appendBond(svg, bond, document, showCarbonLabels);
@@ -102,10 +108,15 @@ public final class SvgExporter {
             anchor = "start";
             textX = atom.getX() - elementWidth(atom) / 2;
         }
-        svg.append(String.format(Locale.ROOT,
-                "    <text x=\"%.2f\" y=\"%.2f\" font-family=\"%s\" font-size=\"18\" font-weight=\"600\" " +
-                        "fill=\"%s\" text-anchor=\"%s\" dominant-baseline=\"central\">%s</text>\n",
-                textX, atom.getY() + 0.5, SANS, color, anchor, xml(label)));
+        svg.append("    <text x=\"");
+        appendNum2(svg, textX);
+        svg.append("\" y=\"");
+        appendNum2(svg, atom.getY() + 0.5);
+        svg.append("\" font-family=\"").append(SANS)
+                .append("\" font-size=\"18\" font-weight=\"600\" fill=\"")
+                .append(color).append("\" text-anchor=\"").append(anchor)
+                .append("\" dominant-baseline=\"central\">")
+                .append(xml(label)).append("</text>\n");
     }
 
     private static void appendBond(StringBuilder svg, Bond bond, ChemDocument document,
@@ -163,10 +174,13 @@ public final class SvgExporter {
             case WEDGE -> {
                 double px = -uy * Math.min(7.5, Math.max(4, len * 0.12));
                 double py = ux * Math.min(7.5, Math.max(4, len * 0.12));
-                svg.append(String.format(Locale.ROOT,
-                        "    <polygon points=\"%.2f,%.2f %.2f,%.2f %.2f,%.2f\" fill=\"%s\"/>\n",
-                        sx, sy, sx + ux * len + px, sy + uy * len + py,
-                        sx + ux * len - px, sy + uy * len - py, color));
+                svg.append("    <polygon points=\"");
+                appendPoint(svg, sx, sy);
+                svg.append(' ');
+                appendPoint(svg, sx + ux * len + px, sy + uy * len + py);
+                svg.append(' ');
+                appendPoint(svg, sx + ux * len - px, sy + uy * len - py);
+                svg.append("\" fill=\"").append(color).append("\"/>\n");
             }
             case DASHED -> {
                 int segments = Math.max(5, (int) (len / 8));
@@ -185,9 +199,10 @@ public final class SvgExporter {
                 for (int i = 0; i <= samples; i++) {
                     double t = i / (double) samples;
                     double wave = Math.sin(t * Math.PI * 10) * 2.9;
-                    path.append(i == 0 ? "M" : " L")
-                            .append(fmt(sx + ux * len * t - uy * wave)).append(',')
-                            .append(fmt(sy + uy * len * t + ux * wave));
+                    path.append(i == 0 ? "M" : " L");
+                    appendNum2(path, sx + ux * len * t - uy * wave);
+                    path.append(',');
+                    appendNum2(path, sy + uy * len * t + ux * wave);
                 }
                 svg.append("    <path d=\"").append(path)
                         .append("\" fill=\"none\" stroke=\"").append(color)
@@ -213,10 +228,21 @@ public final class SvgExporter {
 
     private static void line(StringBuilder svg, double x1, double y1, double x2, double y2,
                              String color, double width, String dash) {
-        svg.append(String.format(Locale.ROOT,
-                "    <line x1=\"%.2f\" y1=\"%.2f\" x2=\"%.2f\" y2=\"%.2f\" stroke=\"%s\" stroke-width=\"%.2f\"%s/>\n",
-                x1, y1, x2, y2, color, width,
-                dash == null ? "" : " stroke-dasharray=\"" + dash + "\""));
+        svg.append("    <line x1=\"");
+        appendNum2(svg, x1);
+        svg.append("\" y1=\"");
+        appendNum2(svg, y1);
+        svg.append("\" x2=\"");
+        appendNum2(svg, x2);
+        svg.append("\" y2=\"");
+        appendNum2(svg, y2);
+        svg.append("\" stroke=\"").append(color).append("\" stroke-width=\"");
+        appendNum2(svg, width);
+        svg.append('"');
+        if (dash != null) {
+            svg.append(" stroke-dasharray=\"").append(dash).append('"');
+        }
+        svg.append("/>\n");
     }
 
     private static void appendCharge(StringBuilder svg, ChargeMark charge) {
@@ -226,52 +252,69 @@ public final class SvgExporter {
             case PARTIAL_POSITIVE -> "#b45309";
             case PARTIAL_NEGATIVE -> "#0f766e";
         };
-        svg.append(String.format(Locale.ROOT,
-                "    <text x=\"%.2f\" y=\"%.2f\" font-family=\"%s\" font-size=\"16\" font-weight=\"700\" " +
-                        "fill=\"%s\" text-anchor=\"middle\" dominant-baseline=\"central\">%s</text>\n",
-                charge.getX(), charge.getY(), SANS, color, xml(charge.getKind().label())));
+        svg.append("    <text x=\"");
+        appendNum2(svg, charge.getX());
+        svg.append("\" y=\"");
+        appendNum2(svg, charge.getY());
+        svg.append("\" font-family=\"").append(SANS)
+                .append("\" font-size=\"16\" font-weight=\"700\" fill=\"")
+                .append(color)
+                .append("\" text-anchor=\"middle\" dominant-baseline=\"central\">")
+                .append(xml(charge.getKind().label())).append("</text>\n");
     }
 
     private static void appendElectron(StringBuilder svg, ElectronMark mark,
                                        ChemDocument document) {
         if (mark.getKind() == ElectronKind.LONE_PAIR) {
             double[] offset = ChemRenderer.lonePairDotOffset(mark, document);
-            svg.append(String.format(Locale.ROOT,
-                    "    <circle cx=\"%.2f\" cy=\"%.2f\" r=\"2.35\" fill=\"#1f2937\"/>\n",
-                    mark.getX() + offset[0], mark.getY() + offset[1]));
-            svg.append(String.format(Locale.ROOT,
-                    "    <circle cx=\"%.2f\" cy=\"%.2f\" r=\"2.35\" fill=\"#1f2937\"/>\n",
-                    mark.getX() - offset[0], mark.getY() - offset[1]));
+            appendDot(svg, mark.getX() + offset[0], mark.getY() + offset[1], "2.35");
+            appendDot(svg, mark.getX() - offset[0], mark.getY() - offset[1], "2.35");
         } else {
-            svg.append(String.format(Locale.ROOT,
-                    "    <circle cx=\"%.2f\" cy=\"%.2f\" r=\"2.8\" fill=\"#1f2937\"/>\n",
-                    mark.getX(), mark.getY()));
+            appendDot(svg, mark.getX(), mark.getY(), "2.8");
         }
     }
 
+    private static void appendDot(StringBuilder svg, double cx, double cy, String radius) {
+        svg.append("    <circle cx=\"");
+        appendNum2(svg, cx);
+        svg.append("\" cy=\"");
+        appendNum2(svg, cy);
+        svg.append("\" r=\"").append(radius).append("\" fill=\"#1f2937\"/>\n");
+    }
+
     private static void appendTextLabel(StringBuilder svg, TextLabel label) {
-        svg.append(String.format(Locale.ROOT,
-                "    <text x=\"%.2f\" y=\"%.2f\" font-family=\"%s\" font-size=\"%.2f\" font-weight=\"%s\" " +
-                        "fill=\"%s\" text-anchor=\"middle\" dominant-baseline=\"central\">%s</text>\n",
-                label.getX(), label.getY(), SANS, label.getFontSize(),
-                label.isBold() ? "700" : "400", label.getColor(), xml(label.getText())));
+        svg.append("    <text x=\"");
+        appendNum2(svg, label.getX());
+        svg.append("\" y=\"");
+        appendNum2(svg, label.getY());
+        svg.append("\" font-family=\"").append(SANS).append("\" font-size=\"");
+        appendNum2(svg, label.getFontSize());
+        svg.append("\" font-weight=\"").append(label.isBold() ? "700" : "400")
+                .append("\" fill=\"").append(label.getColor())
+                .append("\" text-anchor=\"middle\" dominant-baseline=\"central\">")
+                .append(xml(label.getText())).append("</text>\n");
     }
 
     private static void appendArrow(StringBuilder svg, Arrow arrow) {
         String color = "#263244";
-        String d;
+        StringBuilder d = new StringBuilder(80);
         if (arrow.isCurved()) {
-            d = String.format(Locale.ROOT, "M%.2f,%.2f Q%.2f,%.2f %.2f,%.2f",
-                    arrow.getX1(), arrow.getY1(), arrow.getControlX(), arrow.getControlY(),
-                    arrow.getX2(), arrow.getY2());
+            d.append('M');
+            appendPoint(d, arrow.getX1(), arrow.getY1());
+            d.append(" Q");
+            appendPoint(d, arrow.getControlX(), arrow.getControlY());
+            d.append(' ');
+            appendPoint(d, arrow.getX2(), arrow.getY2());
             double[][] points = arrow.curvedPoints();
             double[] previous = points[points.length - 2];
             double[] tip = points[points.length - 1];
             double angle = Math.atan2(tip[1] - previous[1], tip[0] - previous[0]);
             appendArrowHead(svg, tip, angle, arrow.getType().hasFullHead());
         } else {
-            d = String.format(Locale.ROOT, "M%.2f,%.2f L%.2f,%.2f",
-                    arrow.getX1(), arrow.getY1(), arrow.getX2(), arrow.getY2());
+            d.append('M');
+            appendPoint(d, arrow.getX1(), arrow.getY1());
+            d.append(" L");
+            appendPoint(d, arrow.getX2(), arrow.getY2());
             double angle = Math.atan2(arrow.getY2() - arrow.getY1(),
                     arrow.getX2() - arrow.getX1());
             appendArrowHead(svg, new double[]{arrow.getX2(), arrow.getY2()}, angle,
@@ -288,9 +331,13 @@ public final class SvgExporter {
             double backY = tip[1] - Math.sin(angle) * 13;
             double px = -Math.sin(angle) * 5.6;
             double py = Math.cos(angle) * 5.6;
-            svg.append(String.format(Locale.ROOT,
-                    "    <polygon points=\"%.2f,%.2f %.2f,%.2f %.2f,%.2f\" fill=\"#263244\"/>\n",
-                    tip[0], tip[1], backX + px, backY + py, backX - px, backY - py));
+            svg.append("    <polygon points=\"");
+            appendPoint(svg, tip[0], tip[1]);
+            svg.append(' ');
+            appendPoint(svg, backX + px, backY + py);
+            svg.append(' ');
+            appendPoint(svg, backX - px, backY - py);
+            svg.append("\" fill=\"#263244\"/>\n");
         } else {
             double backAngle = angle + Math.PI - 0.62;
             double x = tip[0] + Math.cos(backAngle) * 13;
@@ -307,38 +354,77 @@ public final class SvgExporter {
         double y = bracket.getY();
         double w = bracket.getWidth();
         double h = bracket.getHeight();
-        String path = switch (bracket.getType()) {
-            case SQUARE -> String.format(Locale.ROOT,
-                    "M%.2f,%.2f L%.2f,%.2f L%.2f,%.2f L%.2f,%.2f M%.2f,%.2f L%.2f,%.2f L%.2f,%.2f L%.2f,%.2f",
-                    x + 14, y, x, y, x, y + h, x + 14, y + h,
-                    x + w - 14, y, x + w, y, x + w, y + h, x + w - 14, y + h);
-            case ROUND -> String.format(Locale.ROOT,
-                    "M%.2f,%.2f Q%.2f,%.2f %.2f,%.2f Q%.2f,%.2f %.2f,%.2f " +
-                            "M%.2f,%.2f Q%.2f,%.2f %.2f,%.2f Q%.2f,%.2f %.2f,%.2f",
-                    x + 18, y - 1, x - 5, y + h * 0.25, x + 4, y + h * 0.5,
-                    x - 5, y + h * 0.75, x + 18, y + h + 1,
-                    x + w - 18, y - 1, x + w + 5, y + h * 0.25, x + w - 4, y + h * 0.5,
-                    x + w + 5, y + h * 0.75, x + w - 18, y + h + 1);
-            case CURLY -> String.format(Locale.ROOT,
-                    "M%.2f,%.2f Q%.2f,%.2f %.2f,%.2f Q%.2f,%.2f %.2f,%.2f Q%.2f,%.2f %.2f,%.2f Q%.2f,%.2f %.2f,%.2f " +
-                            "M%.2f,%.2f Q%.2f,%.2f %.2f,%.2f Q%.2f,%.2f %.2f,%.2f Q%.2f,%.2f %.2f,%.2f Q%.2f,%.2f %.2f,%.2f",
-                    x + w * 0.2, y, x + w * 0.05, y, x + w * 0.07, y + h * 0.28,
-                    x + w * 0.08, y + h * 0.44, x + w * 0.01, y + h * 0.5,
-                    x + w * 0.08, y + h * 0.56, x + w * 0.07, y + h * 0.72,
-                    x + w * 0.05, y + h, x + w * 0.2, y + h,
-                    x + w * 0.8, y, x + w * 0.95, y, x + w * 0.93, y + h * 0.28,
-                    x + w * 0.92, y + h * 0.44, x + w * 0.99, y + h * 0.5,
-                    x + w * 0.92, y + h * 0.56, x + w * 0.93, y + h * 0.72,
-                    x + w * 0.95, y + h, x + w * 0.8, y + h);
-        };
+        StringBuilder path = new StringBuilder(320);
+        switch (bracket.getType()) {
+            case SQUARE -> {
+                appendMoveTo(path, x + 14, y);
+                appendLineTo(path, x, y);
+                appendLineTo(path, x, y + h);
+                appendLineTo(path, x + 14, y + h);
+                path.append(' ');
+                appendMoveTo(path, x + w - 14, y);
+                appendLineTo(path, x + w, y);
+                appendLineTo(path, x + w, y + h);
+                appendLineTo(path, x + w - 14, y + h);
+            }
+            case ROUND -> {
+                appendMoveTo(path, x + 18, y - 1);
+                appendQuadTo(path, x - 5, y + h * 0.25, x + 4, y + h * 0.5);
+                appendQuadTo(path, x - 5, y + h * 0.75, x + 18, y + h + 1);
+                path.append(' ');
+                appendMoveTo(path, x + w - 18, y - 1);
+                appendQuadTo(path, x + w + 5, y + h * 0.25, x + w - 4, y + h * 0.5);
+                appendQuadTo(path, x + w + 5, y + h * 0.75, x + w - 18, y + h + 1);
+            }
+            case CURLY -> {
+                appendMoveTo(path, x + w * 0.2, y);
+                appendQuadTo(path, x + w * 0.05, y, x + w * 0.07, y + h * 0.28);
+                appendQuadTo(path, x + w * 0.08, y + h * 0.44, x + w * 0.01, y + h * 0.5);
+                appendQuadTo(path, x + w * 0.08, y + h * 0.56, x + w * 0.07, y + h * 0.72);
+                appendQuadTo(path, x + w * 0.05, y + h, x + w * 0.2, y + h);
+                path.append(' ');
+                appendMoveTo(path, x + w * 0.8, y);
+                appendQuadTo(path, x + w * 0.95, y, x + w * 0.93, y + h * 0.28);
+                appendQuadTo(path, x + w * 0.92, y + h * 0.44, x + w * 0.99, y + h * 0.5);
+                appendQuadTo(path, x + w * 0.92, y + h * 0.56, x + w * 0.93, y + h * 0.72);
+                appendQuadTo(path, x + w * 0.95, y + h, x + w * 0.8, y + h);
+            }
+        }
         svg.append("    <path d=\"").append(path)
                 .append("\" fill=\"none\" stroke=\"#263244\" stroke-width=\"2.1\"/>\n");
         if (!bracket.getLabel().isBlank()) {
-            svg.append(String.format(Locale.ROOT,
-                    "    <text x=\"%.2f\" y=\"%.2f\" font-family=\"%s\" font-size=\"16\" font-weight=\"600\" " +
-                            "fill=\"#334155\" text-anchor=\"middle\" dominant-baseline=\"central\">%s</text>\n",
-                    bracket.labelX(), bracket.labelY(), SANS, xml(bracket.getLabel())));
+            svg.append("    <text x=\"");
+            appendNum2(svg, bracket.labelX());
+            svg.append("\" y=\"");
+            appendNum2(svg, bracket.labelY());
+            svg.append("\" font-family=\"").append(SANS)
+                    .append("\" font-size=\"16\" font-weight=\"600\" fill=\"#334155\"")
+                    .append(" text-anchor=\"middle\" dominant-baseline=\"central\">")
+                    .append(xml(bracket.getLabel())).append("</text>\n");
         }
+    }
+
+    private static void appendMoveTo(StringBuilder svg, double x, double y) {
+        svg.append('M');
+        appendPoint(svg, x, y);
+    }
+
+    private static void appendLineTo(StringBuilder svg, double x, double y) {
+        svg.append(" L");
+        appendPoint(svg, x, y);
+    }
+
+    private static void appendQuadTo(StringBuilder svg, double cx, double cy, double x, double y) {
+        svg.append(" Q");
+        appendPoint(svg, cx, cy);
+        svg.append(' ');
+        appendPoint(svg, x, y);
+    }
+
+    private static void appendPoint(StringBuilder svg, double x, double y) {
+        appendNum2(svg, x);
+        svg.append(',');
+        appendNum2(svg, y);
     }
 
     private static double elementWidth(Atom atom) {
@@ -386,8 +472,49 @@ public final class SvgExporter {
         return Double.isFinite(distance) && distance > 0 ? distance : 0;
     }
 
-    private static String fmt(double value) {
-        return String.format(Locale.ROOT, "%.2f", value);
+    private static void appendNum2(StringBuilder svg, double value) {
+        appendFixed(svg, value, 2);
+    }
+
+    private static void appendNum3(StringBuilder svg, double value) {
+        appendFixed(svg, value, 3);
+    }
+
+    private static void appendNum5(StringBuilder svg, double value) {
+        appendFixed(svg, value, 5);
+    }
+
+    /**
+     * Appends {@code value} with exactly {@code decimals} fraction digits, matching
+     * {@code String.format(Locale.ROOT, "%." + decimals + "f", value)} without the
+     * per-call formatter parsing and allocation. Values whose scaled magnitude is too
+     * large or too close to a rounding tie fall back to the exact formatter.
+     */
+    private static void appendFixed(StringBuilder svg, double value, int decimals) {
+        if (!Double.isFinite(value)) {
+            svg.append(value);
+            return;
+        }
+        double scaled = value * POW10[decimals];
+        double magnitude = Math.abs(scaled);
+        if (magnitude >= 1.0e12
+                || Math.abs(scaled - Math.floor(scaled) - 0.5) <= Math.max(magnitude, 1.0) * 1.0e-15) {
+            svg.append(String.format(Locale.ROOT, FIXED_FORMATS[decimals], value));
+            return;
+        }
+        if ((Double.doubleToRawLongBits(value) & Long.MIN_VALUE) != 0L) {
+            svg.append('-');
+        }
+        long rounded = (long) Math.floor(magnitude + 0.5);
+        long divisor = POW10[decimals];
+        svg.append(rounded / divisor);
+        if (decimals > 0) {
+            svg.append('.');
+            long fraction = rounded % divisor;
+            for (long digit = divisor / 10; digit > 0; digit /= 10) {
+                svg.append((char) ('0' + (int) ((fraction / digit) % 10)));
+            }
+        }
     }
 
     private static String xml(String value) {

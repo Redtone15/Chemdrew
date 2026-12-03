@@ -26,6 +26,7 @@ import javafx.scene.text.FontPosture;
 import javafx.scene.text.FontWeight;
 import javafx.scene.text.TextAlignment;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -34,6 +35,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * Draws the chemical document in world coordinates. The caller establishes the
  * canvas transform, which means the same code serves screen display and
  * high-resolution raster export.
+ *
+ * <p>A single {@link SceneCache} is built per scene so per-atom label text,
+ * visibility, orientation, width and radius are measured once per frame instead
+ * of once per incident bond. Fixed colours and label fonts are cached too.</p>
  */
 public final class ChemRenderer {
     public static final String INK = "#263244";
@@ -49,34 +54,124 @@ public final class ChemRenderer {
     public static final Font UI_SMALL_FONT = Font.font("Segoe UI", FontWeight.MEDIUM, 12);
 
     private static final Map<String, Double> WIDTH_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, Color> COLOR_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, Font> LABEL_FONT_CACHE = new ConcurrentHashMap<>();
+
+    private static final Color INK_COLOR = Color.web(INK);
+    private static final Color ACCENT_COLOR = Color.web(ACCENT);
+    private static final Color BOND_STROKE = Color.web(BOND_COLOR);
+    private static final Color ACCENT_FILL = Color.web(ACCENT, 0.12);
+    private static final Color ACCENT_STROKE = Color.web(ACCENT, 0.9);
+    private static final Color ACCENT_GLOW = Color.web(ACCENT, 0.16);
+    private static final Color ACCENT_OVERLAY = Color.web(ACCENT, 0.75);
+    private static final Color ACCENT_BOUNDS = Color.web(ACCENT, 0.55);
+    private static final Color CHARGE_POSITIVE = Color.web("#1d4ed8");
+    private static final Color CHARGE_NEGATIVE = Color.web(DANGER);
+    private static final Color CHARGE_PARTIAL_POSITIVE = Color.web("#b45309");
+    private static final Color CHARGE_PARTIAL_NEGATIVE = Color.web("#0f766e");
+    private static final Color HYDROGEN_BOND = Color.web("#64748b");
+    private static final Color AROMATIC_STROKE = Color.web(BOND_COLOR, 0.8);
+    private static final Color BRACKET_LABEL = Color.web("#334155");
+    private static final Color GRID_OUTLINE = Color.web("#d2dfee");
+    private static final Color GRID_SPOKES = Color.web("#dfe9f4");
+    private static final Color GRID_SUBDIVIDED = Color.web("#edf3fa");
 
     private ChemRenderer() {
     }
 
-    public static void drawScene(GraphicsContext gc, ChemDocument document, RenderSettings settings) {
-        for (Bond bond : document.bonds()) {
-            drawBond(gc, bond, document, settings);
+    /** Cached visual data shared by every object drawn in one scene. */
+    private static final class SceneCache {
+        final ChemDocument document;
+        final boolean showCarbonLabels;
+        final boolean showSelection;
+        final double zoom;
+        final List<Atom> atoms;
+        final List<Bond> bonds;
+        final List<Arrow> arrows;
+        final List<Bracket> brackets;
+        final List<ElectronMark> electrons;
+        final List<ChargeMark> charges;
+        final List<TextLabel> labels;
+        private final Map<Atom, AtomLabel> labelsByAtom = new HashMap<>();
+        private Map<String, Atom> atomsById;
+        private List<ChemObject> selected;
+
+        SceneCache(ChemDocument document, RenderSettings settings) {
+            this.document = document;
+            this.showCarbonLabels = settings.showCarbonLabels();
+            this.showSelection = settings.showSelection();
+            this.zoom = settings.zoom();
+            this.atoms = document.atoms();
+            this.bonds = document.bonds();
+            this.arrows = document.arrows();
+            this.brackets = document.brackets();
+            this.electrons = document.electronMarks();
+            this.charges = document.chargeMarks();
+            this.labels = document.textLabels();
         }
-        for (Arrow arrow : document.arrows()) {
+
+        AtomLabel label(Atom atom) {
+            AtomLabel cached = labelsByAtom.get(atom);
+            if (cached != null) {
+                return cached;
+            }
+            AtomLabel computed = computeLabel(atom, document, showCarbonLabels);
+            labelsByAtom.put(atom, computed);
+            return computed;
+        }
+
+        Atom atomById(String id) {
+            if (id == null) {
+                return null;
+            }
+            if (atomsById == null) {
+                atomsById = document.atomByIdMap();
+            }
+            return atomsById.get(id);
+        }
+
+        List<ChemObject> selected() {
+            if (selected == null) {
+                selected = document.selectedObjects();
+            }
+            return selected;
+        }
+    }
+
+    /**
+     * Atom label metrics measured once per scene: the text itself, whether it is
+     * shown, the horizontal extent relative to the atom centre and the selection
+     * halo radius.
+     */
+    private record AtomLabel(String text, boolean visible, double left, double right,
+                             double radius, ImplicitHydrogens.Orientation orientation) {
+    }
+
+    public static void drawScene(GraphicsContext gc, ChemDocument document, RenderSettings settings) {
+        SceneCache cache = new SceneCache(document, settings);
+        for (Bond bond : cache.bonds) {
+            drawBond(gc, bond, cache);
+        }
+        for (Arrow arrow : cache.arrows) {
             drawArrow(gc, arrow, settings);
         }
-        for (Bracket bracket : document.brackets()) {
+        for (Bracket bracket : cache.brackets) {
             drawBracket(gc, bracket, settings);
         }
-        for (ElectronMark mark : document.electronMarks()) {
-            drawElectronMark(gc, mark, document, settings);
+        for (ElectronMark mark : cache.electrons) {
+            drawElectronMark(gc, mark, cache);
         }
-        for (Atom atom : document.atoms()) {
-            drawAtom(gc, atom, document, settings);
+        for (Atom atom : cache.atoms) {
+            drawAtom(gc, atom, cache);
         }
-        for (ChargeMark charge : document.chargeMarks()) {
+        for (ChargeMark charge : cache.charges) {
             drawCharge(gc, charge, settings);
         }
-        for (TextLabel label : document.textLabels()) {
+        for (TextLabel label : cache.labels) {
             drawTextLabel(gc, label, settings);
         }
         if (settings.showSelection()) {
-            drawSelectionOverlay(gc, document, settings);
+            drawSelectionOverlay(gc, cache);
         }
     }
 
@@ -111,6 +206,14 @@ public final class ChemRenderer {
             return 0;
         }
         double[] bounds = labelXBounds(atom, document);
+        return boundaryDistance(bounds[0], bounds[1], angle);
+    }
+
+    private static double boundaryDistance(AtomLabel label, double angle) {
+        return boundaryDistance(label.left(), label.right(), angle);
+    }
+
+    private static double boundaryDistance(double left, double right, double angle) {
         double halfHeight = ATOM_FONT.getSize() / 2 + 1.5;
         double dx = Math.cos(angle);
         double dy = Math.sin(angle);
@@ -118,9 +221,9 @@ public final class ChemRenderer {
         double tx = Double.POSITIVE_INFINITY;
         double ty = Double.POSITIVE_INFINITY;
         if (dx > 1e-6) {
-            tx = (bounds[1] + padding) / dx;
+            tx = (right + padding) / dx;
         } else if (dx < -1e-6) {
-            tx = (bounds[0] - padding) / dx;
+            tx = (left - padding) / dx;
         }
         if (dy > 1e-6) {
             ty = (halfHeight + padding) / dy;
@@ -131,13 +234,30 @@ public final class ChemRenderer {
         return Double.isFinite(distance) && distance > 0 ? distance : 0;
     }
 
+    private static AtomLabel computeLabel(Atom atom, ChemDocument document, boolean showCarbonLabels) {
+        if (!isLabelVisible(atom, document, showCarbonLabels)) {
+            return new AtomLabel("", false, 0, 0, 8, ImplicitHydrogens.Orientation.CENTER);
+        }
+        String text = ImplicitHydrogens.label(atom, document);
+        ImplicitHydrogens.Orientation orientation = ImplicitHydrogens.orientation(atom, document);
+        double[] bounds = labelXBounds(atom, text, orientation);
+        double reach = Math.max(Math.abs(bounds[0]), Math.abs(bounds[1]));
+        double radius = Math.min(34, Math.max(9.5, reach + 3.5));
+        return new AtomLabel(text, true, bounds[0], bounds[1], radius, orientation);
+    }
+
     private static double[] labelXBounds(Atom atom, ChemDocument document) {
         String label = ImplicitHydrogens.label(atom, document);
+        ImplicitHydrogens.Orientation orientation = ImplicitHydrogens.orientation(atom, document);
+        return labelXBounds(atom, label, orientation);
+    }
+
+    private static double[] labelXBounds(Atom atom, String label,
+                                         ImplicitHydrogens.Orientation orientation) {
         double total = measureText(label, ATOM_FONT);
         if (atom.isGeneric() || "H".equals(atom.getElementSymbol())) {
             return new double[]{-total / 2, total / 2};
         }
-        ImplicitHydrogens.Orientation orientation = ImplicitHydrogens.orientation(atom, document);
         if (orientation == ImplicitHydrogens.Orientation.CENTER) {
             return new double[]{-total / 2, total / 2};
         }
@@ -157,17 +277,35 @@ public final class ChemRenderer {
         });
     }
 
-    private static void drawAtom(GraphicsContext gc, Atom atom, ChemDocument document, RenderSettings settings) {
-        String label = ImplicitHydrogens.label(atom, document);
-        boolean visible = isLabelVisible(atom, document, settings.showCarbonLabels());
-        double radius = visible ? atomLabelRadius(atom, document, settings.showCarbonLabels()) : 8;
+    private static Color color(String webColor) {
+        Color cached = COLOR_CACHE.get(webColor);
+        if (cached != null) {
+            return cached;
+        }
+        return COLOR_CACHE.computeIfAbsent(webColor, Color::web);
+    }
 
-        if (settings.showSelection() && atom.isSelected()) {
-            gc.setFill(Color.web(ACCENT, 0.12));
+    private static Font textLabelFont(TextLabel label) {
+        // The key must distinguish every exact font size: project files may carry
+        // fractional sizes, and rounding them into integer buckets would silently
+        // reuse the wrong font for a neighbouring size.
+        String key = (label.isBold() ? "bold" : "regular") + '|' + label.getFontSize();
+        return LABEL_FONT_CACHE.computeIfAbsent(key, ignored -> Font.font("Segoe UI",
+                label.isBold() ? FontWeight.BOLD : FontWeight.NORMAL,
+                FontPosture.REGULAR, label.getFontSize()));
+    }
+
+    private static void drawAtom(GraphicsContext gc, Atom atom, SceneCache cache) {
+        AtomLabel info = cache.label(atom);
+        boolean visible = info.visible();
+        double radius = visible ? info.radius() : 8;
+
+        if (cache.showSelection && atom.isSelected()) {
+            gc.setFill(ACCENT_FILL);
             gc.fillOval(atom.getX() - radius - 5, atom.getY() - radius - 5,
                     (radius + 5) * 2, (radius + 5) * 2);
-            gc.setStroke(Color.web(ACCENT, 0.9));
-            gc.setLineWidth(1.5 / settings.zoom());
+            gc.setStroke(ACCENT_STROKE);
+            gc.setLineWidth(1.5 / cache.zoom);
             gc.strokeOval(atom.getX() - radius - 4, atom.getY() - radius - 4,
                     (radius + 4) * 2, (radius + 4) * 2);
         }
@@ -179,9 +317,9 @@ public final class ChemRenderer {
                 : PeriodicTable.atomColor(atom.getElementSymbol());
         gc.setFont(ATOM_FONT);
         gc.setTextBaseline(VPos.CENTER);
-        gc.setFill(Color.web(color));
+        gc.setFill(color(color));
         double textX = atom.getX();
-        ImplicitHydrogens.Orientation orientation = ImplicitHydrogens.orientation(atom, document);
+        ImplicitHydrogens.Orientation orientation = info.orientation();
         if (atom.isGeneric() || "H".equals(atom.getElementSymbol())
                 || orientation == ImplicitHydrogens.Orientation.CENTER) {
             gc.setTextAlign(TextAlignment.CENTER);
@@ -195,11 +333,10 @@ public final class ChemRenderer {
                 textX = atom.getX() - element / 2;
             }
         }
-        gc.fillText(label, textX, atom.getY() + 0.5);
+        gc.fillText(info.text(), textX, atom.getY() + 0.5);
     }
 
-    private static void drawBond(GraphicsContext gc, Bond bond, ChemDocument document,
-                                 RenderSettings settings) {
+    private static void drawBond(GraphicsContext gc, Bond bond, SceneCache cache) {
         Atom from = bond.getFrom();
         Atom to = bond.getTo();
         double x1 = from.getX();
@@ -215,10 +352,8 @@ public final class ChemRenderer {
         double ux = dx / length;
         double uy = dy / length;
         double bondAngle = Math.atan2(dy, dx);
-        double pad1 = labelBoundaryDistance(from, document,
-                settings.showCarbonLabels(), bondAngle);
-        double pad2 = labelBoundaryDistance(to, document,
-                settings.showCarbonLabels(), bondAngle + Math.PI);
+        double pad1 = boundaryDistance(from, bondAngle, cache);
+        double pad2 = boundaryDistance(to, bondAngle + Math.PI, cache);
         if (pad1 + pad2 + 4 > length) {
             double scale = Math.max(0, length - 4) / (pad1 + pad2);
             pad1 *= scale;
@@ -233,13 +368,13 @@ public final class ChemRenderer {
             return;
         }
 
-        boolean selected = settings.showSelection() && bond.isSelected();
-        Color color = selected ? Color.web(ACCENT) : Color.web(BOND_COLOR);
+        boolean selected = cache.showSelection && bond.isSelected();
+        Color color = selected ? ACCENT_COLOR : BOND_STROKE;
         double width = selected ? 2.8 : 2.25;
 
         if (selected) {
             gc.save();
-            gc.setStroke(Color.web(ACCENT, 0.16));
+            gc.setStroke(ACCENT_GLOW);
             gc.setLineWidth(10);
             gc.setLineCap(StrokeLineCap.ROUND);
             gc.strokeLine(sx, sy, ex, ey);
@@ -255,13 +390,13 @@ public final class ChemRenderer {
 
         switch (bond.getType()) {
             case SINGLE -> gc.strokeLine(sx, sy, ex, ey);
-            case DOUBLE -> drawDouble(gc, bond, document, sx, sy, ex, ey);
+            case DOUBLE -> drawDouble(gc, bond, cache.document, sx, sy, ex, ey);
             case TRIPLE -> drawTriple(gc, sx, sy, ux, uy, trimmedLength);
             case WEDGE -> drawWedge(gc, sx, sy, ux, uy, trimmedLength, false);
             case DASHED -> drawWedge(gc, sx, sy, ux, uy, trimmedLength, true);
             case WAVY -> drawWavy(gc, sx, sy, ux, uy, trimmedLength);
             case HYDROGEN -> {
-                gc.setStroke(Color.web("#64748b"));
+                gc.setStroke(HYDROGEN_BOND);
                 gc.setLineWidth(2);
                 gc.setLineCap(StrokeLineCap.ROUND);
                 for (double[] dash : BondGeometry.horizontalDashes(sx, sy, ex, ey)) {
@@ -273,7 +408,7 @@ public final class ChemRenderer {
                 gc.save();
                 gc.setLineDashes(4.5, 4);
                 gc.setLineWidth(1.9);
-                gc.setStroke(Color.web(BOND_COLOR, 0.8));
+                gc.setStroke(AROMATIC_STROKE);
                 double ox = -uy * 3.4;
                 double oy = ux * 3.4;
                 gc.strokeLine(sx + ox, sy + oy, ex + ox, ey + oy);
@@ -291,6 +426,14 @@ public final class ChemRenderer {
             }
         }
         gc.restore();
+    }
+
+    private static double boundaryDistance(Atom atom, double angle, SceneCache cache) {
+        AtomLabel label = cache.label(atom);
+        if (!label.visible()) {
+            return 0;
+        }
+        return boundaryDistance(label, angle);
     }
 
     private static void drawDouble(GraphicsContext gc, Bond bond, ChemDocument document,
@@ -363,11 +506,11 @@ public final class ChemRenderer {
     }
 
     private static void drawCharge(GraphicsContext gc, ChargeMark charge, RenderSettings settings) {
-        String color = switch (charge.getKind()) {
-            case POSITIVE -> "#1d4ed8";
-            case NEGATIVE -> DANGER;
-            case PARTIAL_POSITIVE -> "#b45309";
-            case PARTIAL_NEGATIVE -> "#0f766e";
+        Color color = switch (charge.getKind()) {
+            case POSITIVE -> CHARGE_POSITIVE;
+            case NEGATIVE -> CHARGE_NEGATIVE;
+            case PARTIAL_POSITIVE -> CHARGE_PARTIAL_POSITIVE;
+            case PARTIAL_NEGATIVE -> CHARGE_PARTIAL_NEGATIVE;
         };
         if (settings.showSelection() && charge.isSelected()) {
             gc.setFill(Color.web(ACCENT, 0.13));
@@ -380,27 +523,26 @@ public final class ChemRenderer {
         gc.setFont(CHARGE_FONT);
         gc.setTextAlign(TextAlignment.CENTER);
         gc.setTextBaseline(VPos.CENTER);
-        gc.setFill(Color.web(color));
+        gc.setFill(color);
         gc.fillText(charge.getKind().label(), charge.getX(), charge.getY());
     }
 
-    private static void drawElectronMark(GraphicsContext gc, ElectronMark mark,
-                                         ChemDocument document, RenderSettings settings) {
-        boolean selected = settings.showSelection() && mark.isSelected();
-        double[] offset = lonePairDotOffset(mark, document);
+    private static void drawElectronMark(GraphicsContext gc, ElectronMark mark, SceneCache cache) {
+        boolean selected = cache.showSelection && mark.isSelected();
+        double[] offset = lonePairDotOffset(mark, cache);
         if (selected) {
             double r = 2.35;
             double halfX = Math.abs(offset[0]) + r + 5;
             double halfY = Math.abs(offset[1]) + r + 5;
             gc.setFill(Color.web(ACCENT, 0.13));
             gc.setStroke(Color.web(ACCENT, 0.8));
-            gc.setLineWidth(1.2 / settings.zoom());
+            gc.setLineWidth(1.2 / cache.zoom);
             gc.fillRoundRect(mark.getX() - halfX, mark.getY() - halfY,
                     halfX * 2, halfY * 2, 6, 6);
             gc.strokeRoundRect(mark.getX() - halfX, mark.getY() - halfY,
                     halfX * 2, halfY * 2, 6, 6);
         }
-        gc.setFill(Color.web(selected ? ACCENT : "#1f2937"));
+        gc.setFill(selected ? ACCENT_COLOR : Color.web("#1f2937"));
         double r = 2.35;
         if (mark.getKind() == com.molview.app.model.ElectronKind.LONE_PAIR) {
             gc.fillOval(mark.getX() + offset[0] - r, mark.getY() + offset[1] - r,
@@ -412,34 +554,38 @@ public final class ChemRenderer {
         }
     }
 
+    private static double[] lonePairDotOffset(ElectronMark mark, SceneCache cache) {
+        return lonePairDotOffset(mark, cache.atomById(mark.getAttachedAtomId()));
+    }
+
     /**
      * The two dots of a lone pair are drawn tangentially around their host atom,
      * so a pair at the side is vertical and a pair in an angular gap lies between
      * the adjacent bonds.
      */
     public static double[] lonePairDotOffset(ElectronMark mark, ChemDocument document) {
-        if (mark.getKind() != com.molview.app.model.ElectronKind.LONE_PAIR
-                || mark.getAttachedAtomId() == null || document == null) {
+        if (document == null) {
             return new double[]{5.4, 0};
         }
-        for (Atom atom : document.atoms()) {
-            if (atom.getId().equals(mark.getAttachedAtomId())) {
-                double dx = mark.getX() - atom.getX();
-                double dy = mark.getY() - atom.getY();
-                if (Math.hypot(dx, dy) < 0.1) {
-                    return new double[]{5.4, 0};
-                }
-                double tangent = Math.atan2(dy, dx) + Math.PI / 2;
-                return new double[]{Math.cos(tangent) * 5.4, Math.sin(tangent) * 5.4};
-            }
+        return lonePairDotOffset(mark, document.findAtom(mark.getAttachedAtomId()));
+    }
+
+    private static double[] lonePairDotOffset(ElectronMark mark, Atom host) {
+        if (mark.getKind() != com.molview.app.model.ElectronKind.LONE_PAIR
+                || mark.getAttachedAtomId() == null || host == null) {
+            return new double[]{5.4, 0};
         }
-        return new double[]{5.4, 0};
+        double dx = mark.getX() - host.getX();
+        double dy = mark.getY() - host.getY();
+        if (Math.hypot(dx, dy) < 0.1) {
+            return new double[]{5.4, 0};
+        }
+        double tangent = Math.atan2(dy, dx) + Math.PI / 2;
+        return new double[]{Math.cos(tangent) * 5.4, Math.sin(tangent) * 5.4};
     }
 
     private static void drawTextLabel(GraphicsContext gc, TextLabel label, RenderSettings settings) {
-        Font font = Font.font("Segoe UI",
-                label.isBold() ? FontWeight.BOLD : FontWeight.NORMAL,
-                FontPosture.REGULAR, label.getFontSize());
+        Font font = textLabelFont(label);
         if (settings.showSelection() && label.isSelected()) {
             double w = Math.max(18, label.estimatedWidth());
             double h = Math.max(18, label.estimatedHeight());
@@ -454,14 +600,14 @@ public final class ChemRenderer {
         gc.setFont(font);
         gc.setTextAlign(TextAlignment.CENTER);
         gc.setTextBaseline(VPos.CENTER);
-        gc.setFill(Color.web(label.getColor()));
+        gc.setFill(color(label.getColor()));
         gc.fillText(label.getText(), label.getX(), label.getY());
     }
 
     private static void drawArrow(GraphicsContext gc, Arrow arrow, RenderSettings settings) {
         double[][] points = arrow.curvedPoints();
         boolean selected = settings.showSelection() && arrow.isSelected();
-        Color color = Color.web(selected ? ACCENT : INK);
+        Color color = selected ? ACCENT_COLOR : INK_COLOR;
         if (selected) {
             gc.save();
             gc.setStroke(Color.web(ACCENT, 0.13));
@@ -516,7 +662,7 @@ public final class ChemRenderer {
 
     private static void drawBracket(GraphicsContext gc, Bracket bracket, RenderSettings settings) {
         boolean selected = settings.showSelection() && bracket.isSelected();
-        Color color = Color.web(selected ? ACCENT : INK);
+        Color color = selected ? ACCENT_COLOR : INK_COLOR;
         double x = bracket.getX();
         double y = bracket.getY();
         double w = bracket.getWidth();
@@ -539,7 +685,7 @@ public final class ChemRenderer {
             gc.setFont(BRACKET_LABEL_FONT);
             gc.setTextAlign(TextAlignment.CENTER);
             gc.setTextBaseline(VPos.CENTER);
-            gc.setFill(Color.web(selected ? ACCENT : "#334155"));
+            gc.setFill(selected ? ACCENT_COLOR : BRACKET_LABEL);
             gc.fillText(bracket.getLabel(), bracket.labelX(), bracket.labelY());
         }
         gc.restore();
@@ -585,14 +731,17 @@ public final class ChemRenderer {
         gc.stroke();
     }
 
-    private static void drawSelectionOverlay(GraphicsContext gc, ChemDocument document,
-                                             RenderSettings settings) {
-        List<SelectionHandles.Handle> handles = SelectionHandles.forDocument(document);
-        double zoom = Math.max(0.1, settings.zoom());
+    private static void drawSelectionOverlay(GraphicsContext gc, SceneCache cache) {
+        List<ChemObject> selected = cache.selected();
+        if (selected.isEmpty()) {
+            return;
+        }
+        List<SelectionHandles.Handle> handles = SelectionHandles.forSelection(selected);
+        double zoom = Math.max(0.1, cache.zoom);
         double handleRadius = 4.5 / zoom;
         gc.save();
         gc.setLineWidth(1.15 / zoom);
-        gc.setStroke(Color.web(ACCENT, 0.75));
+        gc.setStroke(ACCENT_OVERLAY);
         gc.setFill(Color.WHITE);
         for (SelectionHandles.Handle handle : handles) {
             if (handle.kind() == SelectionHandles.Kind.ARROW_CONTROL) {
@@ -613,16 +762,25 @@ public final class ChemRenderer {
             }
         }
 
-        if (document.selectedObjects().size() > 1) {
-            com.molview.app.model.Bounds bounds = document.selectionBounds();
+        if (selected.size() > 1) {
+            Bounds bounds = selectionBounds(selected);
             if (bounds != null) {
-                gc.setStroke(Color.web(ACCENT, 0.55));
+                gc.setStroke(ACCENT_BOUNDS);
                 gc.setLineDashes(5 / zoom, 4 / zoom);
                 gc.strokeRect(bounds.minX - 8, bounds.minY - 8,
                         bounds.width() + 16, bounds.height() + 16);
             }
         }
         gc.restore();
+    }
+
+    private static Bounds selectionBounds(List<ChemObject> selected) {
+        Bounds result = null;
+        for (ChemObject object : selected) {
+            Bounds b = object.bounds();
+            result = result == null ? b : result.union(b);
+        }
+        return result;
     }
 
     /**
@@ -633,15 +791,20 @@ public final class ChemRenderer {
                                    double visibleMaxX, double visibleMaxY, double zoom) {
         Bounds view = new Bounds(visibleMinX, visibleMinY, visibleMaxX, visibleMaxY);
         HexGrid.Center[] centers = HexGrid.centersIn(view);
+        // Compute each cell's vertices once; the three stroke passes below reuse
+        // them instead of rebuilding six Vertex objects per pass.
+        HexGrid.Vertex[][] cellVertices = new HexGrid.Vertex[centers.length][];
+        for (int i = 0; i < centers.length; i++) {
+            cellVertices[i] = HexGrid.verticesOfCenter(centers[i].x(), centers[i].y());
+        }
         gc.save();
         gc.setLineCap(StrokeLineCap.ROUND);
         gc.setLineJoin(StrokeLineJoin.ROUND);
 
         // Main honeycomb outline.
-        gc.setStroke(Color.web("#d2dfee"));
+        gc.setStroke(GRID_OUTLINE);
         gc.setLineWidth(Math.max(0.5, 1.0 / zoom));
-        for (HexGrid.Center center : centers) {
-            HexGrid.Vertex[] vertices = HexGrid.verticesOfCenter(center.x(), center.y());
+        for (HexGrid.Vertex[] vertices : cellVertices) {
             gc.beginPath();
             gc.moveTo(vertices[0].x(), vertices[0].y());
             for (int i = 1; i < vertices.length; i++) {
@@ -652,10 +815,11 @@ public final class ChemRenderer {
         }
 
         // Six equilateral triangles per cell, drawn from the cell centre.
-        gc.setStroke(Color.web("#dfe9f4"));
+        gc.setStroke(GRID_SPOKES);
         gc.setLineWidth(Math.max(0.35, 0.8 / zoom));
-        for (HexGrid.Center center : centers) {
-            HexGrid.Vertex[] vertices = HexGrid.verticesOfCenter(center.x(), center.y());
+        for (int c = 0; c < centers.length; c++) {
+            HexGrid.Center center = centers[c];
+            HexGrid.Vertex[] vertices = cellVertices[c];
             gc.beginPath();
             for (HexGrid.Vertex vertex : vertices) {
                 gc.moveTo(center.x(), center.y());
@@ -666,10 +830,11 @@ public final class ChemRenderer {
 
         // Subdivide every one of those triangles into four equal triangles by
         // joining the midpoints of its three sides.
-        gc.setStroke(Color.web("#edf3fa"));
+        gc.setStroke(GRID_SUBDIVIDED);
         gc.setLineWidth(Math.max(0.25, 0.65 / zoom));
-        for (HexGrid.Center center : centers) {
-            HexGrid.Vertex[] vertices = HexGrid.verticesOfCenter(center.x(), center.y());
+        for (int c = 0; c < centers.length; c++) {
+            HexGrid.Center center = centers[c];
+            HexGrid.Vertex[] vertices = cellVertices[c];
             gc.beginPath();
             for (int i = 0; i < 6; i++) {
                 HexGrid.Vertex a = vertices[i];

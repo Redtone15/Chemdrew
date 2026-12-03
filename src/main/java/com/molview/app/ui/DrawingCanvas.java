@@ -124,6 +124,25 @@ public final class DrawingCanvas extends Region {
     private double handleBracketH;
     private ChemObject hovered;
     private ChemDocument observedDocument;
+    /** Reused between redraws so the delta-ring overlay does not reallocate. */
+    private final Map<String, ChargeKind> partialKinds = new HashMap<>();
+
+    private static final Color PREVIEW_STROKE = Color.web("#2563eb", 0.8);
+    private static final Color PREVIEW_FILL = Color.web("#1d4ed8", 0.9);
+    private static final Color PREVIEW_GLOW_STROKE = Color.web("#2563eb", 0.75);
+    private static final Color PREVIEW_GLOW_FILL = Color.web("#2563eb", 0.05);
+    private static final Color MARQUEE_FILL = Color.web("#2563eb", 0.08);
+    private static final Color NUMBER_STROKE = Color.web("#ffffff", 0.9);
+    private static final Color NUMBER_FILL = Color.web("#1d4ed8", 0.95);
+    private static final Font PREVIEW_NUMBER_FONT = Font.font("Segoe UI", FontWeight.BOLD, 10.5);
+    private static final Color CHARGE_POSITIVE_RING = Color.web("#1d4ed8", 0.72);
+    private static final Color CHARGE_NEGATIVE_RING = Color.web("#b91c1c", 0.72);
+    private static final Color CHARGE_PARTIAL_POSITIVE_RING = Color.web("#b45309", 0.72);
+    private static final Color CHARGE_PARTIAL_NEGATIVE_RING = Color.web("#0f766e", 0.72);
+    private static final Color CHARGE_POSITIVE_HOVER = Color.web("#1d4ed8", 0.95);
+    private static final Color CHARGE_NEGATIVE_HOVER = Color.web("#b91c1c", 0.95);
+    private static final Color CHARGE_PARTIAL_POSITIVE_HOVER = Color.web("#b45309", 0.95);
+    private static final Color CHARGE_PARTIAL_NEGATIVE_HOVER = Color.web("#0f766e", 0.95);
 
     private enum DragMode {
         NONE,
@@ -183,7 +202,7 @@ public final class DrawingCanvas extends Region {
                 pendingBondVertex = null;
             }
             if (pendingBond != null
-                    && !controller.getDocument().objects().contains(pendingBond)) {
+                    && !controller.getDocument().contains(pendingBond)) {
                 pendingBond = null;
                 pendingBondVertex = null;
             }
@@ -281,7 +300,7 @@ public final class DrawingCanvas extends Region {
             if (target != null) {
                 ChargeKind kind = tool.chargeKind();
                 if (kind != null) {
-                    drawChargeRing(gc, target, chargeColor(kind), true);
+                    drawChargeRing(gc, target, kind, true);
                 }
             }
         }
@@ -296,10 +315,10 @@ public final class DrawingCanvas extends Region {
         if (!controller.isShowDeltaRings()) {
             return;
         }
-        // Build the host-to-kind lookup once. The previous atom-first lookup
-        // rescanned (and reallocated) all charge marks for every atom on every
-        // canvas redraw.
-        Map<String, ChargeKind> partialKinds = new HashMap<>();
+        // Build the host-to-kind lookup once per redraw into a reused map so the
+        // overlay neither rescans the charge marks per atom nor reallocates a
+        // fresh HashMap on every canvas redraw.
+        partialKinds.clear();
         for (ChargeMark mark : document.chargeMarks()) {
             ChargeKind kind = mark.getKind();
             if (!kind.isPartial() || mark.getAttachedAtomId() == null) {
@@ -317,26 +336,26 @@ public final class DrawingCanvas extends Region {
         for (Atom atom : document.atoms()) {
             ChargeKind kind = partialKinds.get(atom.getId());
             if (kind != null) {
-                drawChargeRing(gc, atom, chargeColor(kind), false);
+                drawChargeRing(gc, atom, kind, false);
             }
         }
     }
 
-    private String chargeColor(ChargeKind kind) {
+    private static Color chargeRingColor(ChargeKind kind, boolean hover) {
         return switch (kind) {
-            case POSITIVE -> "#1d4ed8";
-            case NEGATIVE -> "#b91c1c";
-            case PARTIAL_POSITIVE -> "#b45309";
-            case PARTIAL_NEGATIVE -> "#0f766e";
+            case POSITIVE -> hover ? CHARGE_POSITIVE_HOVER : CHARGE_POSITIVE_RING;
+            case NEGATIVE -> hover ? CHARGE_NEGATIVE_HOVER : CHARGE_NEGATIVE_RING;
+            case PARTIAL_POSITIVE -> hover ? CHARGE_PARTIAL_POSITIVE_HOVER : CHARGE_PARTIAL_POSITIVE_RING;
+            case PARTIAL_NEGATIVE -> hover ? CHARGE_PARTIAL_NEGATIVE_HOVER : CHARGE_PARTIAL_NEGATIVE_RING;
         };
     }
 
-    private void drawChargeRing(GraphicsContext gc, Atom atom, String color, boolean hover) {
+    private void drawChargeRing(GraphicsContext gc, Atom atom, ChargeKind kind, boolean hover) {
         double radius = Math.max(16,
                 ChemRenderer.atomLabelRadius(atom, controller.getDocument(),
                         controller.isShowCarbonLabels()) + 7);
         gc.save();
-        gc.setStroke(Color.web(color, hover ? 0.95 : 0.72));
+        gc.setStroke(chargeRingColor(kind, hover));
         gc.setLineWidth((hover ? 1.9 : 1.4) / zoom);
         gc.setLineDashes(4 / zoom, 3 / zoom);
         gc.strokeOval(atom.getX() - radius, atom.getY() - radius, radius * 2, radius * 2);
@@ -352,7 +371,7 @@ public final class DrawingCanvas extends Region {
             if (atomPressTarget != null && !Double.isNaN(freeBondX)
                     && !Double.isNaN(freeBondY)) {
                 gc.save();
-                gc.setStroke(Color.web("#2563eb", 0.8));
+                gc.setStroke(PREVIEW_STROKE);
                 gc.setLineWidth(2.2 / zoom);
                 gc.strokeLine(atomPressTarget.getX(), atomPressTarget.getY(),
                         freeBondX, freeBondY);
@@ -364,8 +383,8 @@ public final class DrawingCanvas extends Region {
             return;
         }
         gc.save();
-        gc.setStroke(Color.web("#2563eb", 0.8));
-        gc.setFill(Color.web("#1d4ed8", 0.9));
+        gc.setStroke(PREVIEW_STROKE);
+        gc.setFill(PREVIEW_FILL);
         gc.setLineWidth(2.2 / zoom);
         gc.setTextBaseline(javafx.geometry.VPos.CENTER);
 
@@ -384,7 +403,7 @@ public final class DrawingCanvas extends Region {
                     && !(controller.getActiveAtomKind()
                     == com.molview.app.model.AtomKind.ELEMENT
                     && "C".equals(controller.getActiveElement()));
-            gc.setFont(Font.font("Segoe UI", FontWeight.BOLD, 10.5));
+            gc.setFont(PREVIEW_NUMBER_FONT);
             gc.setTextAlign(javafx.scene.text.TextAlignment.CENTER);
             for (int i = 1; i < chainPreview.size(); i++) {
                 if (endHetero && i == chainPreview.size() - 1) {
@@ -395,9 +414,9 @@ public final class DrawingCanvas extends Region {
                 double x = vertex.x() + 8;
                 double y = vertex.y() - 10;
                 gc.setLineWidth(2.4 / zoom);
-                gc.setStroke(Color.web("#ffffff", 0.9));
+                gc.setStroke(NUMBER_STROKE);
                 gc.strokeText(number, x, y);
-                gc.setFill(Color.web("#1d4ed8", 0.95));
+                gc.setFill(NUMBER_FILL);
                 gc.fillText(number, x, y);
             }
         }
@@ -411,7 +430,7 @@ public final class DrawingCanvas extends Region {
         if (freeBondTool && bondDownAtom != null
                 && !Double.isNaN(freeBondX) && !Double.isNaN(freeBondY)) {
             gc.save();
-            gc.setStroke(Color.web("#2563eb", 0.8));
+            gc.setStroke(PREVIEW_STROKE);
             gc.setLineWidth(2.0 / zoom);
             gc.strokeLine(bondDownAtom.getX(), bondDownAtom.getY(), freeBondX, freeBondY);
             gc.restore();
@@ -422,7 +441,7 @@ public final class DrawingCanvas extends Region {
                     pendingBond, mouseWorldX, mouseWorldY);
             if (endpoint != null) {
                 gc.save();
-                gc.setStroke(Color.web("#2563eb", 0.8));
+                gc.setStroke(PREVIEW_STROKE);
                 gc.setLineWidth(2.0 / zoom);
                 gc.strokeLine(pendingBond.getX(), pendingBond.getY(),
                         endpoint[0], endpoint[1]);
@@ -443,7 +462,7 @@ public final class DrawingCanvas extends Region {
             return;
         }
         gc.save();
-        gc.setStroke(Color.web("#2563eb", 0.8));
+        gc.setStroke(PREVIEW_STROKE);
         gc.setLineWidth(2.0 / zoom);
         gc.strokeLine(startVertex.x(), startVertex.y(), target.x(), target.y());
         gc.restore();
@@ -454,8 +473,8 @@ public final class DrawingCanvas extends Region {
             return;
         }
         gc.save();
-        gc.setStroke(Color.web("#2563eb", 0.8));
-        gc.setFill(Color.web("#2563eb", 0.8));
+        gc.setStroke(PREVIEW_STROKE);
+        gc.setFill(PREVIEW_STROKE);
         gc.setLineWidth(2.0 / zoom);
         gc.setLineCap(StrokeLineCap.ROUND);
         if (arrowDraftType == ArrowType.STRAIGHT) {
@@ -502,8 +521,8 @@ public final class DrawingCanvas extends Region {
         double w = Math.abs(bracketEndX - bracketStartX);
         double h = Math.abs(bracketEndY - bracketStartY);
         gc.save();
-        gc.setStroke(Color.web("#2563eb", 0.75));
-        gc.setFill(Color.web("#2563eb", 0.05));
+        gc.setStroke(PREVIEW_GLOW_STROKE);
+        gc.setFill(PREVIEW_GLOW_FILL);
         gc.setLineWidth(1.5 / zoom);
         gc.setLineDashes(7 / zoom, 5 / zoom);
         gc.fillRect(x, y, w, h);
@@ -516,8 +535,8 @@ public final class DrawingCanvas extends Region {
             return;
         }
         gc.save();
-        gc.setFill(Color.web("#2563eb", 0.08));
-        gc.setStroke(Color.web("#2563eb", 0.8));
+        gc.setFill(MARQUEE_FILL);
+        gc.setStroke(PREVIEW_STROKE);
         gc.setLineWidth(1.2 / zoom);
         gc.fillRect(marquee.getMinX(), marquee.getMinY(), marquee.getWidth(), marquee.getHeight());
         gc.strokeRect(marquee.getMinX(), marquee.getMinY(), marquee.getWidth(), marquee.getHeight());
@@ -984,7 +1003,17 @@ public final class DrawingCanvas extends Region {
         } else {
             description = controller.getTool().hint();
         }
-        status.accept(String.format("%s   •   x: %.0f  y: %.0f", description, worldX, worldY));
+        status.accept(description + "   •   x: " + formatCoordinate(worldX)
+                + "  y: " + formatCoordinate(worldY));
+    }
+
+    /**
+     * Matches the former {@code %.0f} status text (half-up, keeps the sign for
+     * small negative values) without building a Formatter per mouse move.
+     */
+    private static String formatCoordinate(double value) {
+        long rounded = (long) Math.floor(Math.abs(value) + 0.5);
+        return (value < 0 ? "-" : "") + rounded;
     }
 
     private void handleScroll(ScrollEvent event) {
@@ -1444,8 +1473,9 @@ public final class DrawingCanvas extends Region {
     private void applyMarquee(boolean shift) {
         Set<ChemObject> hits = new LinkedHashSet<>();
         for (ChemObject object : controller.getDocument().objects()) {
-            if (marquee.intersects(object.bounds().minX, object.bounds().minY,
-                    Math.max(1, object.bounds().width()), Math.max(1, object.bounds().height()))) {
+            Bounds bounds = object.bounds();
+            if (marquee.intersects(bounds.minX, bounds.minY,
+                    Math.max(1, bounds.width()), Math.max(1, bounds.height()))) {
                 hits.add(object);
             }
         }

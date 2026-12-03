@@ -40,7 +40,8 @@ public final class ExportService {
     public static void export(ChemDocument document, ExportOptions options,
                               boolean showCarbonLabels) throws IOException {
         ChemDocument content = contentFor(document, options);
-        Files.createDirectories(options.getPath().toAbsolutePath().getParent());
+        Path path = options.getPath();
+        Files.createDirectories(path.toAbsolutePath().getParent());
         switch (options.getFormat()) {
             case PNG -> writeRaster(content, options, showCarbonLabels, false);
             case JPEG -> writeRaster(content, options, showCarbonLabels, true);
@@ -48,16 +49,16 @@ public final class ExportService {
             case PDF -> writePdf(content, options, showCarbonLabels);
             case MOL -> {
                 requireAtoms(content);
-                MolfileExporter.exportMol(content, options.getPath());
+                MolfileExporter.exportMol(content, path);
             }
             case SDF -> {
                 requireAtoms(content);
-                MolfileExporter.exportSdf(content, options.getPath());
+                MolfileExporter.exportSdf(content, path);
             }
             case SMILES -> {
                 requireAtoms(content);
                 String smiles = SmilesExporter.toSmiles(content);
-                Files.writeString(options.getPath(), smiles + System.lineSeparator(),
+                Files.writeString(path, smiles + System.lineSeparator(),
                         StandardCharsets.UTF_8);
             }
         }
@@ -68,12 +69,11 @@ public final class ExportService {
                                         boolean showCarbonLabels, double maxWidth, double maxHeight)
             throws IOException {
         ChemDocument content = contentFor(document, options);
-        double aspect;
-        if (options.getFormat() == ExportFormat.PDF) {
-            aspect = options.pageWidthPt() / options.pageHeightPt();
-        } else {
-            aspect = options.getWidth() / (double) options.getHeight();
-        }
+        ExportFormat format = options.getFormat();
+        boolean pdf = format == ExportFormat.PDF;
+        double aspect = pdf
+                ? options.pageWidthPt() / options.pageHeightPt()
+                : options.getWidth() / (double) options.getHeight();
         double width = maxWidth;
         double height = width / aspect;
         if (height > maxHeight) {
@@ -82,14 +82,15 @@ public final class ExportService {
         }
         int previewWidth = Math.max(64, (int) Math.round(width));
         int previewHeight = Math.max(64, (int) Math.round(height));
-        boolean transparent = (options.getFormat() == ExportFormat.PNG
-                || options.getFormat() == ExportFormat.SVG) && options.isTransparent();
-        Color background = Color.web(options.getBackgroundColor());
-
-        if (options.getFormat() == ExportFormat.PDF) {
+        if (pdf) {
             return renderPage(content, options, showCarbonLabels,
                     previewWidth, previewHeight, true);
         }
+        boolean transparent = (format == ExportFormat.PNG || format == ExportFormat.SVG)
+                && options.isTransparent();
+        Color background = transparent
+                ? Color.TRANSPARENT
+                : Color.web(options.getBackgroundColor());
         return renderRaster(content, previewWidth, previewHeight, background,
                 transparent, showCarbonLabels);
     }
@@ -150,19 +151,14 @@ public final class ExportService {
         if ((long) width * height > MAX_RASTER_PIXELS) {
             throw new IllegalArgumentException("The requested image is too large. Use dimensions below 64 megapixels.");
         }
-        Color background = Color.web(options.getBackgroundColor());
         boolean transparent = !jpeg && options.isTransparent();
+        Color background = transparent
+                ? Color.TRANSPARENT
+                : Color.web(options.getBackgroundColor());
         WritableImage image = renderRaster(content, width, height, background, transparent, showCarbonLabels);
+        // renderRaster paints the background opaquely whenever transparency is off, so the
+        // image is already final: skip the extra full-image RGB copy + white flatten pass.
         BufferedImage buffered = toBufferedImage(image, transparent);
-        if (jpeg || !transparent) {
-            BufferedImage flattened = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-            java.awt.Graphics2D g = flattened.createGraphics();
-            g.setColor(java.awt.Color.WHITE);
-            g.fillRect(0, 0, width, height);
-            g.drawImage(buffered, 0, 0, null);
-            g.dispose();
-            buffered = flattened;
-        }
         if (jpeg) {
             writeJpeg(buffered, options.getPath());
         } else {
@@ -182,11 +178,12 @@ public final class ExportService {
                                  boolean showCarbonLabels) throws IOException {
         double pageW = options.pageWidthPt();
         double pageH = options.pageHeightPt();
-        int pixelWidth = (int) Math.round(pageW / 72.0 * options.getDpi());
-        int pixelHeight = (int) Math.round(pageH / 72.0 * options.getDpi());
+        int dpi = options.getDpi();
+        int pixelWidth = (int) Math.round(pageW / 72.0 * dpi);
+        int pixelHeight = (int) Math.round(pageH / 72.0 * dpi);
         if ((long) pixelWidth * pixelHeight > MAX_RASTER_PIXELS) {
             throw new IllegalArgumentException(
-                    "The PDF page at " + options.getDpi() + " DPI is too large. Reduce the DPI.");
+                    "The PDF page at " + dpi + " DPI is too large. Reduce the DPI.");
         }
         WritableImage image = renderPage(content, options, showCarbonLabels,
                 pixelWidth, pixelHeight, true);

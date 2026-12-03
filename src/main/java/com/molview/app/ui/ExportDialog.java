@@ -73,6 +73,7 @@ public final class ExportDialog extends Dialog<Path> {
     private final ButtonType cancelType = new ButtonType("Cancel", ButtonBar.ButtonData.CANCEL_CLOSE);
     private Path exportedPath;
     private boolean initialising = true;
+    private String lastPreviewKey;
 
     public ExportDialog(Window owner, EditorController controller) {
         this.owner = owner;
@@ -356,6 +357,12 @@ public final class ExportDialog extends Dialog<Path> {
         }
         try {
             applyControlsToOptions();
+            String key = previewKey(format);
+            if (key.equals(lastPreviewKey)) {
+                debounce.stop();
+                return;
+            }
+            lastPreviewKey = key;
             if (format.category() == ExportFormat.Category.CHEMISTRY) {
                 String text = ExportService.textPreview(controller.getDocument(), options);
                 textPreview.setText(text);
@@ -372,6 +379,7 @@ public final class ExportDialog extends Dialog<Path> {
             debounce.stop();
         } catch (Exception ex) {
             ex.printStackTrace();
+            lastPreviewKey = null;
             previewImage.setImage(null);
             textPreview.setText("");
             previewMessage.setText(ex.getMessage() == null ? "Preview unavailable" : ex.getMessage());
@@ -379,6 +387,26 @@ public final class ExportDialog extends Dialog<Path> {
                 previewMessage.getStyleClass().add("error-text");
             }
         }
+    }
+
+    /**
+     * Identity of everything that can change the rendered preview. The output
+     * path is deliberately excluded so editing the file name does not re-render,
+     * and the controller revision makes document edits invalidate the cache.
+     */
+    private String previewKey(ExportFormat format) {
+        return format.name()
+                + '|' + controller.changeCount()
+                + '|' + controller.isShowCarbonLabels()
+                + '|' + options.isSelectionOnly()
+                + '|' + options.getWidth() + 'x' + options.getHeight()
+                + '|' + options.isTransparent()
+                + '|' + options.getBackgroundColor()
+                + '|' + options.getPagePreset()
+                + '|' + options.isLandscape()
+                + '|' + options.getCustomWidthPt() + ',' + options.getCustomHeightPt()
+                + '|' + options.getMarginPt()
+                + '|' + options.getDpi();
     }
 
     private void applyControlsToOptions() {

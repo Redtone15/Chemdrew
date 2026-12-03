@@ -59,7 +59,7 @@ public final class ImplicitHydrogens {
             return "H₂";
         }
         String h = hydrogenText(hydrogens);
-        Orientation orientation = orientation(atom, document);
+        Orientation orientation = orientation(atom, document, hydrogens);
         if (orientation == Orientation.CENTER) {
             orientation = defaultOrientation(symbol, hydrogens);
         }
@@ -73,11 +73,17 @@ public final class ImplicitHydrogens {
      * conventional formula orientation is used.
      */
     public static Orientation orientation(Atom atom, ChemDocument document) {
-        if (atom == null || atom.isGeneric()
-                || "H".equals(atom.getElementSymbol())
-                || count(atom, document) <= 0) {
+        if (atom == null || atom.isGeneric() || "H".equals(atom.getElementSymbol())) {
             return Orientation.CENTER;
         }
+        int hydrogens = count(atom, document);
+        if (hydrogens <= 0) {
+            return Orientation.CENTER;
+        }
+        return orientation(atom, document, hydrogens);
+    }
+
+    private static Orientation orientation(Atom atom, ChemDocument document, int hydrogens) {
         double netX = 0;
         int bonds = 0;
         if (document != null) {
@@ -104,7 +110,7 @@ public final class ImplicitHydrogens {
         if (netX < -0.2) {
             return Orientation.SUFFIX;
         }
-        return defaultOrientation(atom.getElementSymbol(), count(atom, document));
+        return defaultOrientation(atom.getElementSymbol(), hydrogens);
     }
 
     public static String hydrogenText(int count) {

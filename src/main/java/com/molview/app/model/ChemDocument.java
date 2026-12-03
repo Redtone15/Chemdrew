@@ -16,9 +16,38 @@ import java.util.Set;
 /**
  * Editable chemical drawing document. A single, insertion-ordered object list
  * keeps z-order stable while typed accessors expose atoms, bonds and annotations.
+ *
+ * <p>Typed views and the id/adjacency indexes are maintained incrementally by
+ * {@link #add}, {@link #remove}, {@link #removeAll} and {@link #clear}, so the
+ * accessors do not rescan and reallocate the whole object list on every call.
+ * This matters because the renderer and the editor query them many times per
+ * frame and per edit.</p>
  */
 public final class ChemDocument {
     private final List<ChemObject> objects = new ArrayList<>();
+    private final List<Atom> atoms = new ArrayList<>();
+    private final List<Bond> bonds = new ArrayList<>();
+    private final List<Annotation> annotations = new ArrayList<>();
+    private final List<ChargeMark> chargeMarks = new ArrayList<>();
+    private final List<ElectronMark> electronMarks = new ArrayList<>();
+    private final List<Arrow> arrows = new ArrayList<>();
+    private final List<Bracket> brackets = new ArrayList<>();
+    private final List<TextLabel> textLabels = new ArrayList<>();
+
+    private final Map<String, ChemObject> objectsById = new HashMap<>();
+    /** Incident bonds per atom, in document insertion order. */
+    private final Map<Atom, List<Bond>> bondsByAtom = new HashMap<>();
+
+    private final List<ChemObject> objectsView = Collections.unmodifiableList(objects);
+    private final List<Atom> atomsView = Collections.unmodifiableList(atoms);
+    private final List<Bond> bondsView = Collections.unmodifiableList(bonds);
+    private final List<Annotation> annotationsView = Collections.unmodifiableList(annotations);
+    private final List<ChargeMark> chargeMarksView = Collections.unmodifiableList(chargeMarks);
+    private final List<ElectronMark> electronMarksView = Collections.unmodifiableList(electronMarks);
+    private final List<Arrow> arrowsView = Collections.unmodifiableList(arrows);
+    private final List<Bracket> bracketsView = Collections.unmodifiableList(brackets);
+    private final List<TextLabel> textLabelsView = Collections.unmodifiableList(textLabels);
+
     private String title = "Untitled";
 
     public ChemDocument() {
@@ -37,95 +66,69 @@ public final class ChemDocument {
     }
 
     public List<ChemObject> objects() {
-        return Collections.unmodifiableList(objects);
+        return objectsView;
     }
 
     public List<Atom> atoms() {
-        List<Atom> atoms = new ArrayList<>();
-        for (ChemObject object : objects) {
-            if (object instanceof Atom atom) {
-                atoms.add(atom);
-            }
-        }
-        return atoms;
+        return atomsView;
     }
 
     public List<Bond> bonds() {
-        List<Bond> bonds = new ArrayList<>();
-        for (ChemObject object : objects) {
-            if (object instanceof Bond bond) {
-                bonds.add(bond);
-            }
-        }
-        return bonds;
+        return bondsView;
     }
 
     public List<Annotation> annotations() {
-        List<Annotation> annotations = new ArrayList<>();
-        for (ChemObject object : objects) {
-            if (object instanceof Annotation annotation) {
-                annotations.add(annotation);
-            }
-        }
-        return annotations;
+        return annotationsView;
     }
 
     public List<ChargeMark> chargeMarks() {
-        List<ChargeMark> charges = new ArrayList<>();
-        for (ChemObject object : objects) {
-            if (object instanceof ChargeMark charge) {
-                charges.add(charge);
-            }
-        }
-        return charges;
+        return chargeMarksView;
     }
 
     public List<ElectronMark> electronMarks() {
-        List<ElectronMark> marks = new ArrayList<>();
-        for (ChemObject object : objects) {
-            if (object instanceof ElectronMark mark) {
-                marks.add(mark);
-            }
-        }
-        return marks;
+        return electronMarksView;
     }
 
     public List<Arrow> arrows() {
-        List<Arrow> arrows = new ArrayList<>();
-        for (ChemObject object : objects) {
-            if (object instanceof Arrow arrow) {
-                arrows.add(arrow);
-            }
-        }
-        return arrows;
+        return arrowsView;
     }
 
     public List<Bracket> brackets() {
-        List<Bracket> brackets = new ArrayList<>();
-        for (ChemObject object : objects) {
-            if (object instanceof Bracket bracket) {
-                brackets.add(bracket);
-            }
-        }
-        return brackets;
+        return bracketsView;
     }
 
     public List<TextLabel> textLabels() {
-        List<TextLabel> labels = new ArrayList<>();
-        for (ChemObject object : objects) {
-            if (object instanceof TextLabel label) {
-                labels.add(label);
-            }
-        }
-        return labels;
+        return textLabelsView;
     }
 
     public void add(ChemObject object) {
         Objects.requireNonNull(object);
-        if (findById(object.getId()) != null) {
+        if (objectsById.containsKey(object.getId())) {
             throw new IllegalArgumentException("Duplicate object id: " + object.getId());
         }
         objects.add(object);
+        objectsById.put(object.getId(), object);
+        if (object instanceof Atom atom) {
+            atoms.add(atom);
+        } else if (object instanceof Bond bond) {
+            bonds.add(bond);
+            indexBond(bond);
+        } else if (object instanceof ChargeMark charge) {
+            chargeMarks.add(charge);
+            annotations.add(charge);
+        } else if (object instanceof ElectronMark mark) {
+            electronMarks.add(mark);
+            annotations.add(mark);
+        } else if (object instanceof TextLabel label) {
+            textLabels.add(label);
+            annotations.add(label);
+        } else if (object instanceof Annotation annotation) {
+            annotations.add(annotation);
+        } else if (object instanceof Arrow arrow) {
+            arrows.add(arrow);
+        } else if (object instanceof Bracket bracket) {
+            brackets.add(bracket);
+        }
     }
 
     public void addAll(Collection<? extends ChemObject> toAdd) {
@@ -134,8 +137,39 @@ public final class ChemDocument {
         }
     }
 
+    /**
+     * Removes a single object from the document and its typed/id indexes.
+     * Bonds that refer to a removed atom are deliberately left in place, exactly
+     * as before this index existed; use {@link #removeAll} for the cascading
+     * deletion the editor performs.
+     */
     public boolean remove(ChemObject object) {
-        return objects.remove(object);
+        if (object == null || !objects.remove(object)) {
+            return false;
+        }
+        objectsById.remove(object.getId());
+        if (object instanceof Atom atom) {
+            atoms.remove(atom);
+        } else if (object instanceof Bond bond) {
+            bonds.remove(bond);
+            unindexBond(bond);
+        } else if (object instanceof ChargeMark charge) {
+            chargeMarks.remove(charge);
+            annotations.remove(charge);
+        } else if (object instanceof ElectronMark mark) {
+            electronMarks.remove(mark);
+            annotations.remove(mark);
+        } else if (object instanceof TextLabel label) {
+            textLabels.remove(label);
+            annotations.remove(label);
+        } else if (object instanceof Annotation annotation) {
+            annotations.remove(annotation);
+        } else if (object instanceof Arrow arrow) {
+            arrows.remove(arrow);
+        } else if (object instanceof Bracket bracket) {
+            brackets.remove(bracket);
+        }
+        return true;
     }
 
     public void removeAll(Collection<? extends ChemObject> toRemove) {
@@ -150,77 +184,96 @@ public final class ChemDocument {
             }
         }
         if (!removedAtoms.isEmpty()) {
-            for (Bond bond : bonds()) {
-                if (removedAtoms.contains(bond.getFrom()) || removedAtoms.contains(bond.getTo())) {
-                    expanded.add(bond);
+            for (Atom atom : removedAtoms) {
+                List<Bond> incident = bondsByAtom.get(atom);
+                if (incident != null) {
+                    expanded.addAll(incident);
                 }
             }
             Set<String> removedIds = new HashSet<>();
             for (Atom atom : removedAtoms) {
                 removedIds.add(atom.getId());
             }
-            for (Annotation annotation : annotations()) {
+            for (Annotation annotation : annotations) {
                 if (annotation.getAttachedAtomId() != null
                         && removedIds.contains(annotation.getAttachedAtomId())) {
                     expanded.add(annotation);
                 }
             }
         }
-        objects.removeIf(expanded::contains);
+        for (ChemObject object : expanded) {
+            remove(object);
+        }
     }
 
     public void clear() {
         objects.clear();
+        atoms.clear();
+        bonds.clear();
+        annotations.clear();
+        chargeMarks.clear();
+        electronMarks.clear();
+        arrows.clear();
+        brackets.clear();
+        textLabels.clear();
+        objectsById.clear();
+        bondsByAtom.clear();
     }
 
     public boolean isEmpty() {
         return objects.isEmpty();
     }
 
+    public boolean contains(ChemObject object) {
+        return object != null && objectsById.get(object.getId()) == object;
+    }
+
     public ChemObject findById(String id) {
         if (id == null) {
             return null;
         }
-        for (ChemObject object : objects) {
-            if (id.equals(object.getId())) {
-                return object;
-            }
-        }
-        return null;
+        return objectsById.get(id);
     }
+
+    /**
+     * Note: object ids must be stable while an object is in a document. The id
+     * index is built on insertion, so changing {@link ChemObject#setId} after
+     * {@link #add} would make {@code findById}/{@code contains} stale.
+     */
 
     public Atom findAtom(String id) {
         ChemObject object = findById(id);
         return object instanceof Atom atom ? atom : null;
     }
 
+    /**
+     * Incident bonds of an atom. The returned view is backed by the document and
+     * carries no per-call scan or copy.
+     */
     public List<Bond> bondsOf(Atom atom) {
-        List<Bond> result = new ArrayList<>();
-        for (Bond bond : bonds()) {
-            if (bond.connects(atom)) {
-                result.add(bond);
-            }
+        if (atom == null) {
+            return List.of();
         }
-        return result;
+        List<Bond> incident = bondsByAtom.get(atom);
+        return incident == null ? List.of() : Collections.unmodifiableList(incident);
     }
 
     public int bondCount(Atom atom) {
-        int count = 0;
-        for (Bond bond : bonds()) {
-            if (bond.connects(atom)) {
-                count++;
-            }
+        if (atom == null) {
+            return 0;
         }
-        return count;
+        List<Bond> incident = bondsByAtom.get(atom);
+        return incident == null ? 0 : incident.size();
     }
 
     public List<Annotation> annotationsOf(Atom atom) {
-        List<Annotation> result = new ArrayList<>();
         if (atom == null) {
-            return result;
+            return List.of();
         }
-        for (Annotation annotation : annotations()) {
-            if (atom.getId().equals(annotation.getAttachedAtomId())) {
+        List<Annotation> result = new ArrayList<>();
+        String id = atom.getId();
+        for (Annotation annotation : annotations) {
+            if (id.equals(annotation.getAttachedAtomId())) {
                 result.add(annotation);
             }
         }
@@ -228,9 +281,13 @@ public final class ChemDocument {
     }
 
     public int formalCharge(Atom atom) {
+        if (atom == null) {
+            return 0;
+        }
         int charge = 0;
-        for (ChargeMark mark : chargeMarks()) {
-            if (atom.getId().equals(mark.getAttachedAtomId()) && !mark.getKind().isPartial()) {
+        String id = atom.getId();
+        for (ChargeMark mark : chargeMarks) {
+            if (id.equals(mark.getAttachedAtomId()) && !mark.getKind().isPartial()) {
                 charge += mark.getKind().formalCharge();
             }
         }
@@ -265,6 +322,17 @@ public final class ChemDocument {
             }
         }
         return result;
+    }
+
+    /** Number of selected objects without allocating a selection list. */
+    public int selectedCount() {
+        int count = 0;
+        for (ChemObject object : objects) {
+            if (object.isSelected()) {
+                count++;
+            }
+        }
+        return count;
     }
 
     public void clearSelection() {
@@ -324,7 +392,7 @@ public final class ChemDocument {
         for (Atom atom : seen) {
             atomIds.add(atom.getId());
         }
-        for (Annotation annotation : annotations()) {
+        for (Annotation annotation : annotations) {
             if (annotation.getAttachedAtomId() != null
                     && atomIds.contains(annotation.getAttachedAtomId())) {
                 result.add(annotation);
@@ -369,7 +437,7 @@ public final class ChemDocument {
             copy.setSelected(true);
             fragment.add(copy);
         }
-        for (Bond bond : bonds()) {
+        for (Bond bond : bonds) {
             boolean endpointsCopied = atomMap.containsKey(bond.getFrom()) && atomMap.containsKey(bond.getTo());
             if (endpointsCopied && (selected.contains(bond) || sourceAtoms.contains(bond.getFrom())
                     || sourceAtoms.contains(bond.getTo()))) {
@@ -382,7 +450,7 @@ public final class ChemDocument {
         for (Atom atom : sourceAtoms) {
             copiedAtomIds.add(atom.getId());
         }
-        for (Annotation annotation : annotations()) {
+        for (Annotation annotation : annotations) {
             boolean attachedToCopied = annotation.getAttachedAtomId() != null
                     && copiedAtomIds.contains(annotation.getAttachedAtomId());
             if (selected.contains(annotation) || attachedToCopied) {
@@ -412,15 +480,15 @@ public final class ChemDocument {
     public ChemDocument deepCopy() {
         ChemDocument copy = new ChemDocument(title);
         Map<Atom, Atom> atomMap = new HashMap<>();
-        for (Atom atom : atoms()) {
+        for (Atom atom : atoms) {
             Atom atomCopy = atom.copy(true);
             atomMap.put(atom, atomCopy);
             copy.add(atomCopy);
         }
-        for (Bond bond : bonds()) {
+        for (Bond bond : bonds) {
             copy.add(bond.copy(atomMap, true));
         }
-        for (Annotation annotation : annotations()) {
+        for (Annotation annotation : annotations) {
             copy.add((Annotation) annotation.copy(true));
         }
         for (ChemObject object : objects) {
@@ -435,7 +503,7 @@ public final class ChemDocument {
     public List<List<Atom>> components() {
         List<List<Atom>> components = new ArrayList<>();
         Set<Atom> visited = new HashSet<>();
-        for (Atom atom : atoms()) {
+        for (Atom atom : atoms) {
             if (visited.contains(atom)) {
                 continue;
             }
@@ -525,7 +593,7 @@ public final class ChemDocument {
         for (Atom atom : atomsToRotate) {
             movedAtomIds.add(atom.getId());
         }
-        for (Annotation annotation : annotations()) {
+        for (Annotation annotation : annotations) {
             if (annotation.getAttachedAtomId() != null
                     && movedAtomIds.contains(annotation.getAttachedAtomId())) {
                 direct.add(annotation);
@@ -571,17 +639,86 @@ public final class ChemDocument {
         }
     }
 
+    /**
+     * Moves an object to the end of the z-order. The object stays in the same
+     * typed view, which also moves it to the end of that type's draw order.
+     */
     public void moveToFront(ChemObject object) {
-        if (objects.remove(object)) {
-            objects.add(object);
+        if (object == null || !objects.remove(object)) {
+            return;
         }
+        objects.add(object);
+        moveToEndOfTypedView(object);
     }
 
     public Map<String, Atom> atomByIdMap() {
         Map<String, Atom> map = new HashMap<>();
-        for (Atom atom : atoms()) {
+        for (Atom atom : atoms) {
             map.put(atom.getId(), atom);
         }
         return map;
+    }
+
+    private void indexBond(Bond bond) {
+        addIncident(bond.getFrom(), bond);
+        addIncident(bond.getTo(), bond);
+    }
+
+    private void unindexBond(Bond bond) {
+        removeIncident(bond.getFrom(), bond);
+        removeIncident(bond.getTo(), bond);
+    }
+
+    private void addIncident(Atom atom, Bond bond) {
+        bondsByAtom.computeIfAbsent(atom, ignored -> new ArrayList<>(3)).add(bond);
+    }
+
+    private void removeIncident(Atom atom, Bond bond) {
+        List<Bond> incident = bondsByAtom.get(atom);
+        if (incident == null) {
+            return;
+        }
+        incident.remove(bond);
+        if (incident.isEmpty()) {
+            bondsByAtom.remove(atom);
+        }
+    }
+
+    private void moveToEndOfTypedView(ChemObject object) {
+        if (object instanceof Atom atom) {
+            moveToEnd(atoms, atom);
+        } else if (object instanceof Bond bond) {
+            moveToEnd(bonds, bond);
+            moveToEndIncident(bond.getFrom(), bond);
+            moveToEndIncident(bond.getTo(), bond);
+        } else if (object instanceof ChargeMark charge) {
+            moveToEnd(chargeMarks, charge);
+            moveToEnd(annotations, charge);
+        } else if (object instanceof ElectronMark mark) {
+            moveToEnd(electronMarks, mark);
+            moveToEnd(annotations, mark);
+        } else if (object instanceof TextLabel label) {
+            moveToEnd(textLabels, label);
+            moveToEnd(annotations, label);
+        } else if (object instanceof Annotation annotation) {
+            moveToEnd(annotations, annotation);
+        } else if (object instanceof Arrow arrow) {
+            moveToEnd(arrows, arrow);
+        } else if (object instanceof Bracket bracket) {
+            moveToEnd(brackets, bracket);
+        }
+    }
+
+    private static <T> void moveToEnd(List<T> list, T element) {
+        if (list.remove(element)) {
+            list.add(element);
+        }
+    }
+
+    private void moveToEndIncident(Atom atom, Bond bond) {
+        List<Bond> incident = bondsByAtom.get(atom);
+        if (incident != null) {
+            moveToEnd(incident, bond);
+        }
     }
 }

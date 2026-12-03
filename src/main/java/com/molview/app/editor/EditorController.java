@@ -28,8 +28,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -67,6 +69,7 @@ public final class EditorController {
     private Path currentFile;
     private ChemDocument clipboard;
     private int pasteGeneration;
+    private long changeCount;
 
     public EditorController() {
         this.document = new ChemDocument();
@@ -85,9 +88,15 @@ public final class EditorController {
     }
 
     public void fireChanged() {
+        changeCount++;
         for (Runnable listener : changeListeners) {
             listener.run();
         }
+    }
+
+    /** Monotonic revision counter, bumped by every change notification. */
+    public long changeCount() {
+        return changeCount;
     }
 
     private void fireDirtyChanged() {
@@ -238,12 +247,25 @@ public final class EditorController {
             return;
         }
         deltaLabelDistance = clamped;
-        for (Atom atom : document.atoms()) {
-            for (ChargeMark mark : document.chargeMarks()) {
-                if (mark.getKind().isPartial()
-                        && atom.getId().equals(mark.getAttachedAtomId())) {
-                    double[] position = chargeLabelPosition(
-                            atom, mark.getKind(), mark);
+        // Group the partial marks by host id, then reflow in document atom order.
+        // The order matters because each candidate position is scored against the
+        // current positions of the other marks, so HEAD's atom-first order is kept.
+        Map<String, List<ChargeMark>> partialByAtom = new HashMap<>();
+        for (ChargeMark mark : document.chargeMarks()) {
+            if (!mark.getKind().isPartial() || mark.getAttachedAtomId() == null) {
+                continue;
+            }
+            partialByAtom.computeIfAbsent(mark.getAttachedAtomId(),
+                    ignored -> new ArrayList<>(2)).add(mark);
+        }
+        if (!partialByAtom.isEmpty()) {
+            for (Atom atom : document.atoms()) {
+                List<ChargeMark> marks = partialByAtom.get(atom.getId());
+                if (marks == null) {
+                    continue;
+                }
+                for (ChargeMark mark : marks) {
+                    double[] position = chargeLabelPosition(atom, mark.getKind(), mark);
                     mark.setPosition(position[0], position[1]);
                 }
             }
@@ -426,11 +448,11 @@ public final class EditorController {
     }
 
     public int selectionCount() {
-        return document.selectedObjects().size();
+        return document.selectedCount();
     }
 
     public boolean hasSelection() {
-        return !document.selectedObjects().isEmpty();
+        return document.selectedCount() > 0;
     }
 
     public void clearSelection() {
@@ -692,8 +714,8 @@ public final class EditorController {
         }
         Atom actualFrom = from;
         Atom actualTo = to;
-        boolean addFrom = !document.objects().contains(actualFrom);
-        boolean addTo = !document.objects().contains(actualTo);
+        boolean addFrom = !document.contains(actualFrom);
+        boolean addTo = !document.contains(actualTo);
         Bond bond = new Bond(actualFrom, actualTo, type == null ? BondType.SINGLE : type);
         perform("Draw bond", () -> {
             document.clearSelection();
@@ -907,9 +929,11 @@ public final class EditorController {
     }
 
     public Bond findBond(Atom a, Atom b) {
-        for (Bond bond : document.bonds()) {
-            if ((bond.getFrom() == a && bond.getTo() == b)
-                    || (bond.getFrom() == b && bond.getTo() == a)) {
+        if (a == null || b == null) {
+            return null;
+        }
+        for (Bond bond : document.bondsOf(a)) {
+            if (bond.other(a) == b) {
                 return bond;
             }
         }

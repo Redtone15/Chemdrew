@@ -31,8 +31,13 @@ public final class SelectionHandles {
     }
 
     public static List<Handle> forDocument(ChemDocument document) {
+        return forSelection(document.selectedObjects());
+    }
+
+    /** Handles for an already-collected selection, avoiding a second scan. */
+    public static List<Handle> forSelection(List<ChemObject> selected) {
         List<Handle> handles = new ArrayList<>();
-        for (ChemObject object : document.selectedObjects()) {
+        for (ChemObject object : selected) {
             if (object instanceof Arrow arrow) {
                 handles.add(new Handle(Kind.ARROW_START, arrow.getX1(), arrow.getY1(), arrow));
                 handles.add(new Handle(Kind.ARROW_END, arrow.getX2(), arrow.getY2(), arrow));
